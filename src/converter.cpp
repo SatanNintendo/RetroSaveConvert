@@ -179,6 +179,10 @@ const wchar_t* EmuToName(Emu e) {
         case Emu::FCEUX:        return L"FCEUX";
         case Emu::PuNES:        return L"puNES";
         case Emu::Ares:         return L"ares (NES)";
+        case Emu::AresBsnesSnes:return L"Ares / bsnes";
+        case Emu::MesenCESnes:  return L"MesenCE (SNES)";
+        case Emu::Snes9x:       return L"Snes9x";
+        case Emu::SnesSrm:      return L"SNES .srm";
         case Emu::Auto:         return L"Auto";
     }
     return L"?";
@@ -230,10 +234,75 @@ std::vector<uint8_t> NormalizeChip(const std::vector<uint8_t>& src, size_t chipS
 
 }  // namespace
 
+namespace {
+
+bool IsSnesEmulator(Emu emu) {
+    return emu == Emu::AresBsnesSnes || emu == Emu::MesenCESnes ||
+           emu == Emu::Snes9x || emu == Emu::SnesSrm;
+}
+
+std::wstring JoinPath(const std::wstring& directory, const std::wstring& name) {
+    if (directory.empty()) return name;
+    if (directory.back() == L'\\' || directory.back() == L'/') return directory + name;
+    return directory + L"/" + name;
+}
+
+ConvertResult ConvertSnes(const ConvertRequest& req, IEnv&) {
+    ConvertResult res;
+    const std::wstring extension = GetExtLower(req.sourcePath);
+
+    // All supported SNES frontends expose cartridge battery RAM as a raw .srm
+    // payload. The core-level resource name may be "save.ram", but that is not
+    // the external file name and must not be treated as an on-disk Ares format.
+    Emu source = req.sourceFormat;
+    if (source == Emu::Auto) {
+        if (extension == L".srm") source = Emu::SnesSrm;
+        else {
+            AddIssue(res.issues, Severity::Error, Msg::ErrUnsupportedSnesSave);
+            return res;
+        }
+    }
+
+    if (!IsSnesEmulator(source) || extension != L".srm") {
+        AddIssue(res.issues, Severity::Error, Msg::ErrUnsupportedSnesSave);
+        return res;
+    }
+    if (req.target != Emu::AresBsnesSnes && req.target != Emu::MesenCESnes &&
+        req.target != Emu::Snes9x) {
+        AddIssue(res.issues, Severity::Error, Msg::ErrUnsupportedSnesSave);
+        return res;
+    }
+    if (req.sourceBytes.empty()) {
+        AddIssue(res.issues, Severity::Error, Msg::ErrEmptyFile);
+        return res;
+    }
+
+    // .srm contains the cartridge's raw battery-backed SNES save memory.
+    // Preserve every byte: valid cartridge sizes differ, and the converter must
+    // not pad, trim, byte-swap, or append separate RTC/save-state data.
+    const std::wstring base = GetBaseNoExt(req.sourcePath);
+    const std::wstring outputDir = req.outputDir.empty() ? GetDir(req.sourcePath) : req.outputDir;
+    const std::wstring outputPath = JoinPath(outputDir, base + L".srm");
+
+    OutputFile out;
+    out.path = outputPath;
+    out.bytes = req.sourceBytes;
+    res.outputs.push_back(std::move(out));
+
+    AddIssue(res.issues, Severity::Info, Msg::DetectedSource,
+             {EmuToName(source), SaveTypeToName(SaveType::SRAM), Num(req.sourceBytes.size())});
+    res.ok = true;
+    return res;
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------------------
 // The conversion itself
 // ---------------------------------------------------------------------------------------
 ConvertResult Convert(const ConvertRequest& req, IEnv& env) {
+    if (req.system == System::SNES) return ConvertSnes(req, env);
+
     ConvertResult res;
 
     std::vector<uint8_t> src = req.sourceBytes;

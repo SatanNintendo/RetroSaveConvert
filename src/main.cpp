@@ -46,7 +46,7 @@ using namespace rsc;
 static HINSTANCE   g_hInst   = nullptr;
 static HWND        g_main    = nullptr;
 static HWND        g_tabs    = nullptr;
-static HWND        g_placeholder = nullptr;   // SNES/N64 "coming soon" label
+static HWND        g_placeholder = nullptr;   // N64 placeholder label
 static HFONT       g_font    = nullptr;
 static HFONT       g_fontStrong = nullptr;
 static HMENU       g_menuBar = nullptr;
@@ -477,7 +477,7 @@ static HWND MkCombo(HWND parent, int id, int x, int y, int w, int h) {
                            nullptr);
 }
 
-static HWND* const kNesCtrls[] = {
+static HWND* const kConverterCtrls[] = {
     &g_lblSrcEmu, &g_srcEmu, &g_lblSave, &g_srcFile, &g_btnSrcBrowse,
     &g_lblRom, &g_romFile, &g_btnRomBrowse,
     &g_lblType, &g_type,
@@ -486,9 +486,29 @@ static HWND* const kNesCtrls[] = {
     &g_backup, &g_convert, &g_lblLog, &g_log,
 };
 
-static void ShowNesPage(bool show) {
-    for (HWND* h : kNesCtrls)
+static void ShowConverterPage(bool show) {
+    for (HWND* h : kConverterCtrls)
         if (*h) ShowWindow(*h, show ? SW_SHOW : SW_HIDE);
+}
+
+static void ShowPageControls(int tab) {
+    const bool converterPage = tab == 0 || tab == 1;
+    const bool nesPage = tab == 0;
+    ShowConverterPage(converterPage);
+
+    // ROM-header and EEPROM-type controls are NES-only. SNES saves are raw
+    // cartridge SRAM files and need neither a ROM header nor a chip selector.
+    for (HWND control : {g_lblRom, g_romFile, g_btnRomBrowse, g_lblType, g_type})
+        if (control) ShowWindow(control, converterPage && nesPage ? SW_SHOW : SW_HIDE);
+
+    if (g_placeholder) {
+        if (tab == 2) {
+            SetWindowTextW(g_placeholder, Str(S_ComingSoonN64, g_lang));
+            ShowWindow(g_placeholder, SW_SHOW);
+        } else {
+            ShowWindow(g_placeholder, SW_HIDE);
+        }
+    }
 }
 
 // ========================================================================================
@@ -526,7 +546,8 @@ static void LayoutAll() {
     int y = disp.top + SX(8);
 
     // -- group: source ---------------------------------------------------------------
-    const int srcRows = 4;
+    const bool snesPage = g_tabs && TabCtrl_GetCurSel(g_tabs) == 1;
+    const int srcRows = snesPage ? 2 : 4;
     const int comboH = SX(200);   // dropdown list height (closed height is font-based)
     SetRect(&g_panelRc[0], x0, y, x0 + W, y + headH + srcRows * rowP + SX(6));
     y += headH;
@@ -537,13 +558,16 @@ static void LayoutAll() {
     MoveWindow(g_srcFile, cx, y - SX(2), cw, rowH + SX(2), TRUE);
     MoveWindow(g_btnSrcBrowse, brx, y - SX(2), brw, rowH + SX(2), TRUE);
     y += rowP;
-    MoveWindow(g_lblRom, x0 + padX, y, lblW, rowH, TRUE);
-    MoveWindow(g_romFile, cx, y - SX(2), cw, rowH + SX(2), TRUE);
-    MoveWindow(g_btnRomBrowse, brx, y - SX(2), brw, rowH + SX(2), TRUE);
-    y += rowP;
-    MoveWindow(g_lblType, x0 + padX, y, lblW, rowH, TRUE);
-    MoveWindow(g_type, cx, y - SX(3), fullW, comboH, TRUE);
-    y += rowP + SX(6) + gap;                    // bottom of the panel + gap
+    if (!snesPage) {
+        MoveWindow(g_lblRom, x0 + padX, y, lblW, rowH, TRUE);
+        MoveWindow(g_romFile, cx, y - SX(2), cw, rowH + SX(2), TRUE);
+        MoveWindow(g_btnRomBrowse, brx, y - SX(2), brw, rowH + SX(2), TRUE);
+        y += rowP;
+        MoveWindow(g_lblType, x0 + padX, y, lblW, rowH, TRUE);
+        MoveWindow(g_type, cx, y - SX(3), fullW, comboH, TRUE);
+        y += rowP;
+    }
+    y += SX(6) + gap;                           // bottom of the panel + gap
 
     // -- group: target ---------------------------------------------------------------
     SetRect(&g_panelRc[1], x0, y, x0 + W,
@@ -580,7 +604,7 @@ static void LayoutAll() {
         MoveWindow(g_log, x0, y, W, logHeight, TRUE);
     }
 
-    // placeholder label for SNES/N64 tabs (centered)
+    // N64 placeholder label (centered)
     MoveWindow(g_placeholder, disp.left + SX(10), disp.top + SX(40),
                disp.right - disp.left - SX(20), SX(60), TRUE);
 }
@@ -597,16 +621,17 @@ static Emu GetComboEmu(HWND combo, Emu fallback) {
     return static_cast<Emu>(static_cast<int>(data));
 }
 
-static void SetComboEmu(HWND combo, Emu emu) {
-    if (!combo) return;
+static bool SetComboEmu(HWND combo, Emu emu) {
+    if (!combo) return false;
     const LRESULT count = SendMessageW(combo, CB_GETCOUNT, 0, 0);
     for (LRESULT i = 0; i < count; ++i) {
         const LRESULT data = SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0);
         if (data != CB_ERR && static_cast<Emu>(static_cast<int>(data)) == emu) {
             SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 static void AddEmuChoice(HWND combo, Emu emu, const wchar_t* name) {
@@ -618,44 +643,68 @@ static void AddEmuChoice(HWND combo, Emu emu, const wchar_t* name) {
 }
 
 static void RebuildCombos() {
-    // Auto-detect is a command rather than an emulator, so it remains pinned first.
-    // Actual emulator entries are alphabetized identically in source and target lists.
-    // Item data (not row number) carries the enum: changing presentation order can
-    // therefore never change which emulator is selected for conversion.
-    const Emu sourceSelection = GetComboEmu(g_srcEmu, Emu::Auto);
-    const Emu targetSelection = GetComboEmu(g_tgtEmu, Emu::Nestopia);
+    // Keep selections per system: switching tabs must not replace the user's last
+    // NES choices with SNES choices (or vice versa).
+    static Emu sourceSelections[2] = {Emu::Auto, Emu::Auto};
+    static Emu targetSelections[2] = {Emu::Nestopia, Emu::AresBsnesSnes};
+    static int activePage = -1;
+
+    const int page = (g_tabs && TabCtrl_GetCurSel(g_tabs) == 1) ? 1 : 0;
+    if (activePage >= 0) {
+        sourceSelections[activePage] = GetComboEmu(g_srcEmu, sourceSelections[activePage]);
+        targetSelections[activePage] = GetComboEmu(g_tgtEmu, targetSelections[activePage]);
+    }
+    const Emu sourceSelection = sourceSelections[page];
+    const Emu targetSelection = targetSelections[page];
     const int typeSelection = ComboBox_GetCurSel(g_type);
 
     ComboBox_ResetContent(g_srcEmu);
-    AddEmuChoice(g_srcEmu, Emu::Auto, Str(S_AutoDetect, g_lang));
-    AddEmuChoice(g_srcEmu, Emu::Ares, L"ares (NES)");
-    AddEmuChoice(g_srcEmu, Emu::FCEUX, L"FCEUX");
-    if (g_lang == LANG_EN) AddEmuChoice(g_srcEmu, Emu::Raw, Str(S_GenericSav, g_lang));
-    AddEmuChoice(g_srcEmu, Emu::MesenCE, L"MesenCE");
-    AddEmuChoice(g_srcEmu, Emu::Nestopia, L"Nestopia");
-    AddEmuChoice(g_srcEmu, Emu::Nintendulator, L"Nintendulator");
-    AddEmuChoice(g_srcEmu, Emu::PuNES, L"puNES");
-    if (g_lang == LANG_RU) AddEmuChoice(g_srcEmu, Emu::Raw, Str(S_GenericSav, g_lang));
-    SetComboEmu(g_srcEmu, sourceSelection);
+    if (page == 1) {
+        AddEmuChoice(g_srcEmu, Emu::Auto, Str(S_AutoDetect, g_lang));
+        AddEmuChoice(g_srcEmu, Emu::AresBsnesSnes, L"Ares / bsnes");
+        AddEmuChoice(g_srcEmu, Emu::MesenCESnes, L"MesenCE");
+        AddEmuChoice(g_srcEmu, Emu::Snes9x, L"Snes9x");
+    } else {
+        AddEmuChoice(g_srcEmu, Emu::Auto, Str(S_AutoDetect, g_lang));
+        AddEmuChoice(g_srcEmu, Emu::Ares, L"ares (NES)");
+        AddEmuChoice(g_srcEmu, Emu::FCEUX, L"FCEUX");
+        if (g_lang == LANG_EN) AddEmuChoice(g_srcEmu, Emu::Raw, Str(S_GenericSav, g_lang));
+        AddEmuChoice(g_srcEmu, Emu::MesenCE, L"MesenCE");
+        AddEmuChoice(g_srcEmu, Emu::Nestopia, L"Nestopia");
+        AddEmuChoice(g_srcEmu, Emu::Nintendulator, L"Nintendulator");
+        AddEmuChoice(g_srcEmu, Emu::PuNES, L"puNES");
+        if (g_lang == LANG_RU) AddEmuChoice(g_srcEmu, Emu::Raw, Str(S_GenericSav, g_lang));
+    }
+    if (!SetComboEmu(g_srcEmu, sourceSelection))
+        SendMessageW(g_srcEmu, CB_SETCURSEL, 0, 0);
 
     ComboBox_ResetContent(g_tgtEmu);
-    AddEmuChoice(g_tgtEmu, Emu::Ares, L"ares (NES)");
-    AddEmuChoice(g_tgtEmu, Emu::FCEUX, L"FCEUX");
-    if (g_lang == LANG_EN) AddEmuChoice(g_tgtEmu, Emu::Raw, Str(S_GenericSav, g_lang));
-    AddEmuChoice(g_tgtEmu, Emu::MesenCE, L"MesenCE");
-    AddEmuChoice(g_tgtEmu, Emu::Nestopia, L"Nestopia");
-    AddEmuChoice(g_tgtEmu, Emu::Nintendulator, L"Nintendulator");
-    AddEmuChoice(g_tgtEmu, Emu::PuNES, L"puNES");
-    if (g_lang == LANG_RU) AddEmuChoice(g_tgtEmu, Emu::Raw, Str(S_GenericSav, g_lang));
-    SetComboEmu(g_tgtEmu, targetSelection);
+    if (page == 1) {
+        AddEmuChoice(g_tgtEmu, Emu::AresBsnesSnes, L"Ares / bsnes");
+        AddEmuChoice(g_tgtEmu, Emu::MesenCESnes, L"MesenCE");
+        AddEmuChoice(g_tgtEmu, Emu::Snes9x, L"Snes9x");
+    } else {
+        AddEmuChoice(g_tgtEmu, Emu::Ares, L"ares (NES)");
+        AddEmuChoice(g_tgtEmu, Emu::FCEUX, L"FCEUX");
+        if (g_lang == LANG_EN) AddEmuChoice(g_tgtEmu, Emu::Raw, Str(S_GenericSav, g_lang));
+        AddEmuChoice(g_tgtEmu, Emu::MesenCE, L"MesenCE");
+        AddEmuChoice(g_tgtEmu, Emu::Nestopia, L"Nestopia");
+        AddEmuChoice(g_tgtEmu, Emu::Nintendulator, L"Nintendulator");
+        AddEmuChoice(g_tgtEmu, Emu::PuNES, L"puNES");
+        if (g_lang == LANG_RU) AddEmuChoice(g_tgtEmu, Emu::Raw, Str(S_GenericSav, g_lang));
+    }
+    if (!SetComboEmu(g_tgtEmu, targetSelection))
+        SendMessageW(g_tgtEmu, CB_SETCURSEL, 0, 0);
 
-    // Save-data kinds keep their semantic order (Auto, SRAM, EEPROM variants).
+    // Save-data kinds are used only on the NES page.
     const wchar_t* typeNames[5] = {
         Str(S_AutoDetect, g_lang), Str(S_TypeSram, g_lang), Str(S_Type24C01, g_lang),
         Str(S_Type24C02, g_lang), Str(S_TypeDatach, g_lang)};
     ComboBox_ResetContent(g_type);
     for (int i = 0; i < 5; ++i) ComboBox_AddString(g_type, typeNames[i]);
     ComboBox_SetCurSel(g_type, (typeSelection == CB_ERR || typeSelection < 0) ? 0 : typeSelection);
+
+    activePage = page;
 }
 
 // ========================================================================================
@@ -848,7 +897,7 @@ static void ApplyTheme(bool dark, bool saveIni) {
     RebuildMainMenuForTheme(dark);
 
     if (g_tabs) ApplyControlTheme(g_tabs);
-    for (HWND* control : kNesCtrls) if (*control) ApplyControlTheme(*control);
+    for (HWND* control : kConverterCtrls) if (*control) ApplyControlTheme(*control);
     if (g_placeholder) ApplyControlTheme(g_placeholder);
 
     if (g_menuView) {
@@ -897,9 +946,7 @@ static void ApplyLanguage(rsc::Lang lang, bool saveIni) {
     ti.pszText = const_cast<LPWSTR>(Str(S_TabN64, lang));
     TabCtrl_SetItem(g_tabs, 2, &ti);
 
-    const int cur = TabCtrl_GetCurSel(g_tabs);
-    SetWindowTextW(g_placeholder, (cur == 2) ? Str(S_ComingSoonN64, lang)
-                                             : Str(S_ComingSoonSnes, lang));
+    SetWindowTextW(g_placeholder, Str(S_ComingSoonN64, lang));
 
     // Keep native menu handles stable. Recreating a menu on every language
     // change creates unnecessary ownership risk and can leave a stale menu
@@ -967,6 +1014,7 @@ static std::wstring PickFolder(HWND owner, const wchar_t* title) {
 
 // after a save file is selected, try to auto-fill the ROM field with the sibling .nes
 static void TryAutoRom(const std::wstring& savePath) {
+    if (g_tabs && TabCtrl_GetCurSel(g_tabs) == 1) return;
     std::wstring rom = GetEditText(g_romFile);
     if (!rom.empty()) return;
     WinEnv env;
@@ -1018,6 +1066,8 @@ static void OnConvertImpl() {
 
     WinEnv env;
     ConvertRequest req;
+    const bool snesPage = g_tabs && TabCtrl_GetCurSel(g_tabs) == 1;
+    req.system = snesPage ? System::SNES : System::NES;
     req.sourcePath = srcPath;
     if (!env.ReadFileBytes(srcPath, req.sourceBytes)) {
         MessageBoxW(g_main, Expand(Str(S_ErrReadSave, g_lang), {srcPath}).c_str(),
@@ -1025,7 +1075,7 @@ static void OnConvertImpl() {
         return;
     }
 
-    const std::wstring romPath = GetEditText(g_romFile);
+    const std::wstring romPath = snesPage ? std::wstring() : GetEditText(g_romFile);
     if (!romPath.empty()) {
         std::vector<uint8_t> romBytes;
         // Only the 16-byte iNES / NES 2.0 header is needed.
@@ -1039,8 +1089,9 @@ static void OnConvertImpl() {
 
     req.sourceFormat = GetComboEmu(g_srcEmu, Emu::Auto);
     const int typeSel = ComboBox_GetCurSel(g_type);
-    req.saveType = (typeSel == CB_ERR) ? SaveType::Auto : static_cast<SaveType>(typeSel);
-    req.target = GetComboEmu(g_tgtEmu, Emu::Nestopia);
+    req.saveType = snesPage || typeSel == CB_ERR
+        ? SaveType::Auto : static_cast<SaveType>(typeSel);
+    req.target = GetComboEmu(g_tgtEmu, snesPage ? Emu::AresBsnesSnes : Emu::Nestopia);
     req.outputDir = GetEditText(g_outDir);
     req.backup = (SendMessageW(g_backup, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
@@ -1111,7 +1162,8 @@ static void OnConvert() {
 // ========================================================================================
 static void HandleDroppedPath(const std::wstring& path) {
     const std::wstring ext = GetExtOf(path);
-    if (ext == L".nes" || ext == L".unf") {
+    const bool snesPage = g_tabs && TabCtrl_GetCurSel(g_tabs) == 1;
+    if (!snesPage && (ext == L".nes" || ext == L".unf")) {
         SetWindowTextW(g_romFile, path.c_str());
         LogLine(rsc::Expand(Str(S_DroppedRom, g_lang), {path}));
     } else if (ext == L".sav" || ext == L".srm" || ext == L".prb" ||
@@ -1164,7 +1216,7 @@ static LRESULT CALLBACK TabSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
 // parent background for themed child controls (DrawThemeParentBackground) -- so
 // native checkboxes get the panel colour behind them too.
 static void PaintPanels(HDC dc) {
-    if (!g_tabs || TabCtrl_GetCurSel(g_tabs) != 0) return;   // panels belong to the NES page
+    if (!g_tabs || TabCtrl_GetCurSel(g_tabs) > 1) return;   // converter pages only
     const StrId captions[kPanelCount] = {S_GrpSource, S_GrpTarget, S_GrpOptions};
     for (int i = 0; i < kPanelCount; ++i) {
         const RECT& r = g_panelRc[i];
@@ -1703,7 +1755,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
 
             const int lx = SX(140), lh = SX(26);
-            // NES page controls (positions set in LayoutAll)
+            // Shared NES/SNES converter controls (positions set in LayoutAll)
             g_lblSrcEmu = MkStatic(hwnd, IDC_LBL_SRC_EMU, 0, 0, 0, lx, lh);
             g_srcEmu    = MkCombo(hwnd, IDC_SRC_EMU, 0, 0, lx + SX(120), lh);
             g_lblSave   = MkStatic(hwnd, IDC_LBL_SAVE, 0, 0, 0, lx, lh);
@@ -1774,7 +1826,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             // fonts for everything
             SendMessageW(g_tabs, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
-            for (HWND* h : kNesCtrls)
+            for (HWND* h : kConverterCtrls)
                 if (*h) SendMessageW(*h, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
             SendMessageW(g_placeholder, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
 
@@ -1784,8 +1836,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             ApplyLanguage(g_lang, false);
             ApplyTheme(g_darkTheme, false);
             LayoutAll();
-            ShowNesPage(true);
-            ShowWindow(g_placeholder, SW_HIDE);
+            ShowPageControls(TabCtrl_GetCurSel(g_tabs));
             RedrawWindow(hwnd, nullptr, nullptr,
                          RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 
@@ -1984,13 +2035,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const NMHDR* nm = reinterpret_cast<const NMHDR*>(lParam);
             if (nm->idFrom == IDC_TABS && nm->code == TCN_SELCHANGE) {
                 const int sel = TabCtrl_GetCurSel(g_tabs);
-                ShowNesPage(sel == 0);
-                ShowWindow(g_placeholder, sel != 0 ? SW_SHOW : SW_HIDE);
-                SetWindowTextW(g_placeholder,
-                               (sel == 2) ? Str(S_ComingSoonN64, g_lang)
-                                          : Str(S_ComingSoonSnes, g_lang));
+                ShowPageControls(sel);
+                RebuildCombos();
+                LayoutAll();
                 // Panels are painted by the main window: repaint so they appear/disappear
-                // together with the controls of the NES page.
+                // together with the controls on the selected converter page.
                 RedrawWindow(g_main, nullptr, nullptr,
                              RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
             }

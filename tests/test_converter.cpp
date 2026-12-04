@@ -685,7 +685,7 @@ static void TestStringsTables() {
         CHECK(rsc::Str(static_cast<rsc::StrId>(i), rsc::LANG_RU) != nullptr);
     }
     // every core message template must exist in EN and RU
-    for (int m = 0; m <= static_cast<int>(rsc::Msg::ErrPunesNvramTooSmall); ++m) {
+    for (int m = 0; m <= static_cast<int>(rsc::Msg::ErrUnsupportedSnesSave); ++m) {
         CHECK(rsc::MsgTemplate(static_cast<rsc::Msg>(m), rsc::LANG_EN) != nullptr);
         CHECK(rsc::MsgTemplate(static_cast<rsc::Msg>(m), rsc::LANG_RU) != nullptr);
     }
@@ -693,6 +693,173 @@ static void TestStringsTables() {
     CHECK_EQ(static_cast<int>(rsc::Msg::ErrDatachUnsupportedByTarget), 19);
     CHECK_EQ(static_cast<int>(rsc::Msg::ErrPunesCompositeNvram), 21);
     CHECK_EQ(static_cast<int>(rsc::Msg::ErrPunesNvramTooSmall), 22);
+    CHECK_EQ(static_cast<int>(rsc::Msg::ErrUnsupportedSnesSave), 23);
+}
+
+
+static void TestSnesSramConversion() {
+    std::printf("[test] SNES SRAM: Ares/bsnes, MesenCE and Snes9x raw .srm conversion\n");
+    const std::vector<uint8_t> standardSram = MakeBytes(32768, 0x39);
+    const std::vector<uint8_t> smallSram = MakeBytes(256, 0xA1);
+
+    CHECK(std::wstring(EmuToName(Emu::AresBsnesSnes)) == L"Ares / bsnes");
+
+    // Snes9x -> Ares/bsnes: SRAM bytes are copied verbatim to <game>.srm.
+    {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/Snes9x/Chrono.srm", standardSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::Snes9x;
+        q.target = Emu::AresBsnesSnes;
+        q.outputDir = L"C:/Ares/Saves";
+        ConvertResult r = Convert(q, env);
+        CHECK(r.ok);
+        CHECK_EQ(r.outputs.size(), 1u);
+        if (r.outputs.size() == 1) {
+            CHECK(r.outputs[0].path == L"C:/Ares/Saves/Chrono.srm");
+            CHECK(r.outputs[0].bytes == standardSram);
+        }
+        CHECK(!HasMsg(r, Msg::Normalized));
+        CHECK(!HasMsg(r, Msg::WarnPadding));
+        CHECK(!HasMsg(r, Msg::WarnTruncating));
+        CHECK(WriteOutputs(r, q, env));
+        CHECK(env.files[L"C:/Ares/Saves/Chrono.srm"] == standardSram);
+    }
+
+    // Ares/bsnes -> MesenCE: the same raw SRAM payload, no wrapper/header.
+    {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/Ares/Saves/Game.srm", smallSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::AresBsnesSnes;
+        q.target = Emu::MesenCESnes;
+        q.outputDir = L"C:/MesenCE";
+        ConvertResult r = Convert(q, env);
+        CHECK(r.ok);
+        CHECK_EQ(r.outputs.size(), 1u);
+        if (r.outputs.size() == 1) {
+            CHECK(r.outputs[0].path == L"C:/MesenCE/Game.srm");
+            CHECK(r.outputs[0].bytes == smallSram);
+        }
+    }
+
+    // MesenCE -> Snes9x: also a byte-for-byte .srm copy.
+    {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/MesenCE/Metroid.srm", smallSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::MesenCESnes;
+        q.target = Emu::Snes9x;
+        q.outputDir = L"C:/Snes9x/Saves";
+        ConvertResult r = Convert(q, env);
+        CHECK(r.ok);
+        CHECK_EQ(r.outputs.size(), 1u);
+        if (r.outputs.size() == 1) {
+            CHECK(r.outputs[0].path == L"C:/Snes9x/Saves/Metroid.srm");
+            CHECK(r.outputs[0].bytes == smallSram);
+        }
+    }
+
+    // Auto-detection recognizes the .srm extension but does not guess the emulator.
+    {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/saves/FinalFantasy.srm", standardSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::Auto;
+        q.target = Emu::Snes9x;
+        ConvertResult r = Convert(q, env);
+        CHECK(r.ok);
+        CHECK_EQ(r.outputs.size(), 1u);
+        if (r.outputs.size() == 1) {
+            CHECK(r.outputs[0].path == L"C:/saves/FinalFantasy.srm");
+            CHECK(r.outputs[0].bytes == standardSram);
+        }
+        CHECK(WriteOutputs(r, q, env));
+        CHECK(HasMsg(r, Msg::NoAction));
+    }
+
+    // Every visible SNES target writes the same raw .srm naming convention.
+    for (Emu target : {Emu::AresBsnesSnes, Emu::MesenCESnes, Emu::Snes9x}) {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/input/SaveName.srm", standardSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::Snes9x;
+        q.target = target;
+        q.outputDir = L"C:/target";
+        ConvertResult r = Convert(q, env);
+        CHECK(r.ok);
+        CHECK_EQ(r.outputs.size(), 1u);
+        if (r.outputs.size() == 1) {
+            CHECK(r.outputs[0].path == L"C:/target/SaveName.srm");
+            CHECK(r.outputs[0].bytes == standardSram);
+        }
+    }
+
+    // Core resource names such as save.ram are not accepted as external save files.
+    for (const wchar_t* path : {L"C:/Ares/save.ram", L"C:/saves/Game.ram"}) {
+        RamEnv env;
+        ConvertRequest q = BasicReq(path, standardSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::AresBsnesSnes;
+        q.target = Emu::Snes9x;
+        ConvertResult r = Convert(q, env);
+        CHECK(!r.ok);
+        CHECK(r.outputs.empty());
+        CHECK(HasMsg(r, Msg::ErrUnsupportedSnesSave));
+    }
+
+    // Save states, RTC sidecars, and NES-style saves are not cartridge SRAM .srm.
+    for (const wchar_t* path : {L"C:/saves/Game.state", L"C:/saves/Game.bst",
+                                L"C:/saves/Game.sav", L"C:/saves/Game.rtc"}) {
+        RamEnv env;
+        ConvertRequest q = BasicReq(path, standardSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::Snes9x;
+        q.target = Emu::MesenCESnes;
+        ConvertResult r = Convert(q, env);
+        CHECK(!r.ok);
+        CHECK(r.outputs.empty());
+        CHECK(HasMsg(r, Msg::ErrUnsupportedSnesSave));
+    }
+
+    // Empty .srm data is rejected instead of creating an empty destination file.
+    {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/saves/Empty.srm", {});
+        q.system = System::SNES;
+        q.sourceFormat = Emu::Snes9x;
+        q.target = Emu::MesenCESnes;
+        ConvertResult r = Convert(q, env);
+        CHECK(!r.ok);
+        CHECK(r.outputs.empty());
+        CHECK(HasMsg(r, Msg::ErrEmptyFile));
+    }
+
+    // NES-only emulators cannot be selected as either SNES source or target.
+    {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/saves/Game.srm", standardSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::Ares;
+        q.target = Emu::Nestopia;
+        ConvertResult r = Convert(q, env);
+        CHECK(!r.ok);
+        CHECK(r.outputs.empty());
+        CHECK(HasMsg(r, Msg::ErrUnsupportedSnesSave));
+    }
+
+    // The internal auto-detected format is source-only and never a visible target.
+    {
+        RamEnv env;
+        ConvertRequest q = BasicReq(L"C:/saves/Game.srm", standardSram);
+        q.system = System::SNES;
+        q.sourceFormat = Emu::SnesSrm;
+        q.target = Emu::SnesSrm;
+        ConvertResult r = Convert(q, env);
+        CHECK(!r.ok);
+        CHECK(r.outputs.empty());
+        CHECK(HasMsg(r, Msg::ErrUnsupportedSnesSave));
+    }
 }
 
 static void TestRegressions() {
@@ -803,6 +970,7 @@ int main() {
     TestDetectionAndErrors();
     TestWriteOutputs();
     TestNewEmulators();
+    TestSnesSramConversion();
     TestRegressions();
 
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);

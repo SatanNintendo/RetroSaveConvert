@@ -1,8 +1,8 @@
 // ========================================================================================
-// RetroSaveConverter — battery-save converter for NES emulators
+// RetroSaveConverter — battery-save converter for NES and SNES emulators
 // Core conversion engine (platform-independent, no Win32 code here)
 //
-// Supported emulators (NES/FC):
+// Supported emulators (NES/FC and SNES/SFC):
 //   MesenCE       — SRAM: <rom>.sav | EEPROM: <rom>.eeprom128 / <rom>.eeprom256
 //   Nestopia      — everything in <rom>.sav (EEPROM boards: raw chip data,
 //                   Datach = 24C02(256) + 24C01(128) concatenated = 384 bytes)
@@ -34,12 +34,18 @@ enum class Emu {
     Raw,           // generic .sav
     FCEUX,         // raw battery buffer(s) in <rom>.sav
     PuNES,         // raw NVRAM buffer(s) in <rom>.prb
-    Ares           // NES save files inside ares' per-game .pak directory
+    Ares,          // NES save files inside ares' per-game .pak directory
+    AresBsnesSnes, // SNES SRAM: raw <game>.srm (Ares and bsnes share this format)
+    MesenCESnes,   // SNES SRAM: raw <game>.srm
+    Snes9x,        // SNES SRAM: raw <game>.srm
+    SnesSrm        // internal auto-detected .srm source (not shown in the UI)
 };
 
 // ---------------------------------------------------------------------------------------
 // Kind of battery-backed content inside the file
 // ---------------------------------------------------------------------------------------
+enum class System { NES, SNES };
+
 enum class SaveType {
     Auto,          // detect
     SRAM,          // regular battery-backed work RAM (Zelda, Final Fantasy, ...)
@@ -102,6 +108,7 @@ enum class Msg {
     WarnAresRamUnused,            // ares save.ram is not the EEPROM payload for Bandai mapper 16/157/159
     ErrPunesCompositeNvram,       // p1=PRG NVRAM bytes, p2=additional NVRAM bytes that cannot be represented by this target
     ErrPunesNvramTooSmall,        // p1=required PRG NVRAM bytes, p2=ROM-declared PRG NVRAM bytes
+    ErrUnsupportedSnesSave       // SNES: file is not a supported battery SRAM dump
 };
 
 struct Issue {
@@ -126,6 +133,8 @@ struct IEnv {
 // Conversion request / result
 // ---------------------------------------------------------------------------------------
 struct ConvertRequest {
+    System                  system = System::NES;
+
     // source
     std::wstring            sourcePath;     // full path of the picked save file
     std::vector<uint8_t>    sourceBytes;    // its contents (UI reads it, passes here)

@@ -50,9 +50,9 @@ inline const wchar_t* Str(StrId id, Lang lang) {
             L"Source save", L"Target format", L"Options",
             L"Source emulator:", L"Save file:", L"Browse...", L"ROM file (optional):",
             L"Content type:",
-            L"Target emulator:", L"Output folder:", L"(empty = same folder as the save file)",
+            L"Target emulator:", L"Output folder:", L"(empty = source folder; SNES: choose target folder)",
             L"Back up replaced files (.bak)", L"Convert", L"Log:",
-            L"SNES/SFC save conversion will be added in a future version.",
+            L"SNES/SFC conversion is available on the SNES tab.",
             L"N64 save conversion will be added in a future version.",
             L"&Language", L"&View", L"&Light theme", L"&Dark theme",
             L"&English", L"&Russian", L"&About...", L"&Help",
@@ -84,8 +84,9 @@ inline const wchar_t* Str(StrId id, Lang lang) {
             L"Unsupported file type: %1",
             L"INFO", L"WARNING", L"ERROR",
             L"Retro Save Converter " RSC_VERSION L"\n\n"
-            L"Converts in-game battery saves (NOT save states) between NES emulators:\n"
-            L"MesenCE, Nestopia, Nintendulator, FCEUX, puNES and ares (NES).\n\n"
+            L"Converts in-game battery saves (NOT save states) between NES and SNES emulators.\n"
+            L"NES: MesenCE, Nestopia, Nintendulator, FCEUX, puNES and ares.\n"
+            L"SNES: Ares, bsnes, MesenCE and Snes9x.\n\n"
             L"Based on the save-format research of each emulator's source code.\n"
             L"MIT License. See LICENSE for details.",
         },
@@ -96,9 +97,9 @@ inline const wchar_t* Str(StrId id, Lang lang) {
             L"Исходное сохранение", L"Целевой формат", L"Параметры",
             L"Эмулятор-источник:", L"Файл сохранения:", L"Обзор...", L"Файл ROM (необязательно):",
             L"Тип содержимого:",
-            L"Целевой эмулятор:", L"Папка для результата:", L"(пусто = папка файла сохранения)",
+            L"Целевой эмулятор:", L"Папка для результата:", L"(пусто = папка источника; SNES: папка назначения)",
             L"Создавать резервные копии (.bak)", L"Конвертировать", L"Журнал:",
-            L"Конвертер сохранений SNES/SFC появится в следующей версии.",
+            L"Конвертация SNES/SFC доступна на вкладке SNES.",
             L"Конвертер сохранений N64 появится в следующей версии.",
             L"&Язык", L"&Вид", L"Светлая тема", L"Тёмная тема",
             L"&Английский", L"&Русский", L"&О программе...", L"&Справка",
@@ -130,8 +131,9 @@ inline const wchar_t* Str(StrId id, Lang lang) {
             L"Неподдерживаемый тип файла: %1",
             L"ИНФО", L"ВНИМАНИЕ", L"ОШИБКА",
             L"Конвертер сохранений Retro " RSC_VERSION L"\n\n"
-            L"Конвертирует игровые сохранения (НЕ сейв-стейты) между эмуляторами NES:\n"
-            L"MesenCE, Nestopia, Nintendulator, FCEUX, puNES и ares (NES).\n\n"
+            L"Конвертирует игровые сохранения (НЕ сейв-стейты) между эмуляторами NES и SNES.\n"
+            L"NES: MesenCE, Nestopia, Nintendulator, FCEUX, puNES и ares.\n"
+            L"SNES: Ares, bsnes, MesenCE и Snes9x.\n\n"
             L"Форматы сохранений изучены по исходному коду каждого эмулятора.\n"
             L"Лицензия MIT — см. файл LICENSE.",
         },
@@ -143,7 +145,7 @@ inline const wchar_t* Str(StrId id, Lang lang) {
 // Core-engine message templates, per language. %1..%3 are replaced with params.
 // ---------------------------------------------------------------------------------------
 inline const wchar_t* MsgTemplate(Msg m, Lang lang) {
-    static const wchar_t* const kMsg[2][23] = {
+    static const wchar_t* const kMsg[2][24] = {
         // -------------------------------------------------------------- English
         {
             /* DetectedSource     */ L"Detected: source %1, type %2, size %3 bytes.",
@@ -169,6 +171,7 @@ inline const wchar_t* MsgTemplate(Msg m, Lang lang) {
             /* WarnAresRamUnused  */ L"This ROM uses EEPROM (mapper 16/157/159). In ares, the actual game EEPROM is stored in save.eeprom and, for Datach, external.eeprom; save.ram is a separate RAM region.",
             /* ErrPunesCompositeNvram */ L"This puNES .prb contains %1 bytes of PRG NVRAM plus %2 bytes of additional NVRAM. Converting it to this target would discard unsupported data; choose puNES as the target to preserve the complete payload.",
             /* ErrPunesNvramTooSmall */ L"This ROM declares only %2 bytes of PRG NVRAM, but the selected EEPROM requires at least %1 bytes. Choose a compatible ROM/header or another target.",
+            /* ErrUnsupportedSnesSave */ L"Unsupported SNES battery-save file. Select a raw .srm cartridge SRAM file. Save states and RTC files are not supported.",
         },
         // -------------------------------------------------------------- Русский
         {
@@ -195,12 +198,14 @@ inline const wchar_t* MsgTemplate(Msg m, Lang lang) {
             /* WarnAresRamUnused  */ L"Эта игра использует EEPROM (маппер 16/157/159). В ares настоящая EEPROM игры хранится в save.eeprom, а у Datach также в external.eeprom; save.ram — отдельная область RAM.",
             /* ErrPunesCompositeNvram */ L"Файл puNES .prb содержит %1 байт PRG NVRAM и ещё %2 байт дополнительных данных NVRAM. При конвертации в выбранный формат эти неподдерживаемые данные будут потеряны; выберите puNES, чтобы сохранить полный файл.",
             /* ErrPunesNvramTooSmall */ L"В заголовке выбранного ROM указано только %2 байт PRG NVRAM, а для выбранной EEPROM нужно не менее %1 байт. Выберите совместимый ROM/заголовок или другой целевой эмулятор.",
+            /* ErrUnsupportedSnesSave */ L"Неподдерживаемый файл игрового сохранения SNES. Выберите обычный бинарный файл SRAM .srm. Состояния игры (Save State) и файлы RTC не поддерживаются.",
         },
     };
     // keep the enum order of Msg in sync with the tables above
     static_assert(static_cast<int>(Msg::ErrDatachUnsupportedByTarget) == 19, "Msg table order");
     static_assert(static_cast<int>(Msg::ErrPunesCompositeNvram) == 21, "Msg table size/order");
     static_assert(static_cast<int>(Msg::ErrPunesNvramTooSmall) == 22, "Msg table size/order");
+    static_assert(static_cast<int>(Msg::ErrUnsupportedSnesSave) == 23, "Msg table size/order");
     return kMsg[lang][static_cast<int>(m)];
 }
 
